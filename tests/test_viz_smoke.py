@@ -37,20 +37,21 @@ def test_replay_controls(app):
     frames(app)
     for _ in range(5):
         key(app, pygame.K_RIGHT)
-    assert app.replay.i == 5
+    assert app.replay.pos == 5
+    assert app.replay.i == 5          # backtracking : une étape = un événement
     key(app, pygame.K_LEFT)
-    assert app.replay.i == 4
+    assert app.replay.pos == 4
     key(app, pygame.K_PLUS)
     key(app, pygame.K_SPACE)
     assert app.playing
     frames(app, 10)
-    assert app.replay.i > 4
+    assert app.replay.pos > 4
     key(app, pygame.K_END)
     assert app.replay.at_end
     assert app.replay.coloring == app.result.coloring
     frames(app)
     key(app, pygame.K_r)
-    assert app.replay.i == 0
+    assert app.replay.pos == 0
     frames(app)
 
 
@@ -131,3 +132,73 @@ def test_comparison_reports_proven_impossibility(app):
     assert rows["Welsh–Powell"] == ("non", "3", "0")   # 3 couleurs > k = 2, mais sans conflit
     assert rows["Vous"] == ("non", "0", "0")
     frames(app)
+
+
+@pytest.mark.parametrize("algo,metric_keys", [("hill_climbing", ["f", "restart"]),
+                                               ("simulated_annealing", ["f", "T"])])
+def test_local_search_replay(app, algo, metric_keys):
+    app.n, app.avg_degree, app.k = 40, 4.5, 3
+    app.algo = algo
+    app.new_graph()
+    spec = ALGORITHMS[algo]
+    assert not spec.complete and [key for _, key, _ in spec.metrics] == metric_keys
+    rp = app.replay
+    frames(app)                                    # étape 0 : rien de coloré, f = « — »
+    assert app.series_for("f")[rp.i] is None
+    key(app, pygame.K_RIGHT)                       # UNE touche : toute la coloration initiale
+    assert rp.pos == 1 and rp.current_event.kind == "restart"
+    assert None not in rp.coloring
+    assert app.series_for("f")[rp.i] == rp.current_event.info["f"]
+    # la courbe commence à la valeur initiale de f (rien n'est tracé pour l'étape 0)
+    curve = app.logical_series_for("f")
+    assert curve[0] is None and curve[1] == rp.current_event.info["f"]
+    assert None not in curve[1:]
+    for p in range(1, rp.n_steps + 1, max(1, rp.n_steps // 50)):   # f du panneau = « Conflits »
+        rp.goto(p)
+        assert app.series_for("f")[rp.i] == len(rp.conflict_edges(app.graph))
+    rp.goto(rp.n_steps // 2)
+    frames(app)
+    key(app, pygame.K_LEFT)
+    frames(app)
+    for name, values in spec.options.items():     # toutes les options
+        for _ in values:
+            app.next_option(name)
+            app.go_end()
+            frames(app, 1)
+    assert "prouvé :" not in app.final_status()[0]   # jamais « échec prouvé »
+    app.set_mode("jeu")
+    app.compare()
+    assert len(app.comparison) == 1 + len(ALGORITHMS)
+    assert all(status != "impossible (prouvé)" for name, status, _, _ in app.comparison
+               if name in ("Escalade", "Recuit simulé"))
+    frames(app)
+
+
+def test_hill_climbing_restart_is_shown(app):
+    app.n, app.avg_degree, app.k = 60, 4.7, 3
+    app.algo = "hill_climbing"
+    app.options["hill_climbing"].update(restarts=10, max_sideways=0)
+    app.new_graph()
+    rp = app.replay
+    while not rp.at_end:                           # touche → jusqu'à la 1re reprise
+        key(app, pygame.K_RIGHT)
+        if rp.current_event.kind == "restart" and rp.current_event.info["restart"] > 0:
+            break
+    assert rp.info_at("restart") == 1
+    # la nouvelle coloration est posée d'un seul coup : f annoncé = f affiché
+    f_new = rp.current_event.info["f"]
+    assert app.series_for("f")[rp.i] == len(rp.conflict_edges(app.graph)) == f_new
+    frames(app)
+    before = rp.pos
+    key(app, pygame.K_LEFT)                        # une touche annule toute la reprise
+    assert rp.pos == before - 1 and rp.current_event.kind != "restart"
+    key(app, pygame.K_RIGHT)
+    assert rp.pos == before and app.series_for("f")[rp.i] == f_new
+    key(app, pygame.K_RIGHT)                       # puis un vrai mouvement, qui fait baisser f
+    assert rp.current_event.kind == "move" and app.series_for("f")[rp.i] < f_new
+    # k = 2 sur un graphe avec des triangles : la recherche locale échoue sans preuve
+    app.k = 2
+    app.options["hill_climbing"].update(restarts=0)
+    app.run_algorithm()
+    assert not app.result.success and not app.result.timed_out
+    assert app.final_status()[0] == "non trouvé (pas une preuve)"

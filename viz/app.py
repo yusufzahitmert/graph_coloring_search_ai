@@ -7,10 +7,11 @@ import argparse
 import pygame
 
 from core import colors_used, conflict_edges, is_valid
-from .algorithms import ALGORITHMS, MAX_NODES, format_option, record
-from .drawing import (THEME, draw_graph, draw_text, to_screen, vertex_at, wrap_text)
+from .algorithms import ALGORITHMS, F_KEY, MAX_NODES, format_option, record
+from .drawing import (THEME, draw_curves, draw_graph, draw_text, to_screen, vertex_at,
+                      wrap_text)
 from .graphs import GRAPH_KINDS, layout, make_graph
-from .replay import Replay, describe
+from .replay import Replay, colored_series, conflict_series, describe
 from .widgets import Button, Choice, Stepper
 
 WIDTH, HEIGHT = 1280, 820
@@ -74,6 +75,7 @@ class App:
                                     max_nodes=MAX_NODES)
         k = self.k if spec.uses_k else max(1, self.result.k)
         self.replay = Replay(self.graph.n, k, steps, spec.tracks_domains(options))
+        self._series_cache = {}      # séries calculées à la demande (voir series_for)
         self.playing = False
         self._acc = 0.0
         self.flash_vertex = None
@@ -133,7 +135,7 @@ class App:
 
     def step(self, d):
         self.playing = False
-        moved = self.replay.forward() if d > 0 else self.replay.backward()
+        moved = self.replay.step_forward() if d > 0 else self.replay.step_backward()
         if moved:
             self._after_move()
 
@@ -144,14 +146,14 @@ class App:
 
     def go_end(self):
         self.playing = False
-        self.replay.seek(len(self.replay))
+        self.replay.goto(self.replay.n_steps)
         self.flash_vertex = None
 
     def change_speed(self, d):
         self.speed_idx = max(0, min(len(SPEEDS) - 1, self.speed_idx + d))
 
     def _after_move(self):
-        s = self.replay.last_step
+        s = self.replay.current_event
         if s is not None and s.kind == "unassign":   # retour arrière : le sommet clignote
             self.flash_vertex, self.flash_t0 = s.vertex, self.time
 
@@ -177,6 +179,40 @@ class App:
             rows.append((spec.label, status, used, conflicts))
         self.comparison = rows
 
+    def series_for(self, key):
+        """Valeur de `key` après chaque événement du rejeu (indice = replay.i).
+        F_KEY : recalculée à partir de la coloration affichée (num_conflicts), donc
+        toujours égale à « Conflits » ; None tant que la coloration n'est pas complète
+        (f n'est défini que sur une coloration complète)."""
+        if key not in self._series_cache:
+            rp = self.replay
+            if key == F_KEY:
+                colored = colored_series(rp.n, rp.steps)
+                self._series_cache[key] = [f if c == rp.n else None for f, c in
+                                           zip(conflict_series(self.graph, rp.steps), colored)]
+            else:
+                self._series_cache[key] = rp.series(key)
+        return self._series_cache[key]
+
+    def logical_series_for(self, key):
+        """Même chose, mais une valeur par étape LOGIQUE (pour la courbe)."""
+        cache_key = ("logique", key)
+        if cache_key not in self._series_cache:
+            values = self.series_for(key)
+            self._series_cache[cache_key] = [values[b] for b in self.replay.bounds]
+        return self._series_cache[cache_key]
+
+    def final_status(self):
+        """Texte et couleur du résultat final de l'algorithme rejoué."""
+        r = self.result
+        if r.success:
+            return "coloration valide", THEME["ok"]
+        if r.timed_out:
+            return "limite atteinte (non prouvé)", THEME["warn"]
+        if ALGORITHMS[self.algo].complete:
+            return "échec prouvé : pas de %d-coloration" % r.k, THEME["warn"]
+        return "non trouvé (pas une preuve)", THEME["warn"]
+
     def clear_user(self):
         self.user_coloring = [None] * self.graph.n
         self.comparison = None
@@ -194,7 +230,7 @@ class App:
             self.headers.append((text, y))
             y += 24
 
-        def row(widget, height=32):
+        def row(widget, height=30):
             nonlocal y
             self.widgets.append(widget)
             y += height
@@ -209,7 +245,7 @@ class App:
         row(Stepper(x, y, w, "Graine (seed)", lambda: str(self.seed), self.change_seed,
                     enabled=lambda: self.kind != "petersen"))
         row(Button((x, y, w, 28), "Nouveau graphe (G)", self.next_graph,
-                   enabled=lambda: self.kind != "petersen"), 40)
+                   enabled=lambda: self.kind != "petersen"), 38)
 
         header("ALGORITHME")
         row(Choice(x, y, w, "Algorithme", lambda: ALGORITHMS[self.algo].label, self.next_algo))
@@ -226,7 +262,7 @@ class App:
         self.widgets.append(Button((x, y, half, 28), "Rejeu (J)", lambda: self.set_mode("replay"),
                                    active=lambda: self.mode == "replay"))
         row(Button((x + half + 8, y, half, 28), "Mode jeu (J)", lambda: self.set_mode("jeu"),
-                   active=lambda: self.mode == "jeu"), 42)
+                   active=lambda: self.mode == "jeu"), 40)
 
         self.info_y = y
         if self.mode == "jeu":
@@ -270,7 +306,7 @@ class App:
                     PROGRESS_RECT.inflate(0, 10).collidepoint(e.pos):
                 frac = (e.pos[0] - PROGRESS_RECT.x) / PROGRESS_RECT.width
                 self.playing = False
-                self.replay.seek(round(frac * len(self.replay)))
+                self.replay.goto(round(frac * self.replay.n_steps))
 
     def _handle_key(self, e):
         key = e.key
@@ -319,7 +355,7 @@ class App:
         self._acc -= count
         moved = False
         for _ in range(count):
-            if not self.replay.forward():
+            if not self.replay.step_forward():
                 break
             moved = True
             self._after_move()
@@ -364,13 +400,18 @@ class App:
 
     def _draw_replay_graph(self):
         rp = self.replay
-        last = rp.last_step
+        last = rp.current_event
         draw_graph(self.screen, self.graph, self.pts, rp.coloring, font=self.label_font,
                    domains=rp.domains, conflicts=rp.conflict_edges(self.graph),
                    current=last.vertex if last is not None else None,
                    flash=self._flash_on(), empty_domains=rp.empty_domains())
-        legend = ("Anneau jaune : sommet concerné par l'événement   ·   clignotement : "
-                  "retour arrière   ·   cadre rouge : domaine vide   ·   arête rouge : conflit")
+        if ALGORITHMS[self.algo].complete:
+            legend = ("Anneau jaune : sommet concerné par l'événement   ·   clignotement : "
+                      "retour arrière   ·   cadre rouge : domaine vide   ·   arête rouge : conflit")
+        else:
+            legend = ("Recherche locale : coloration complète, éventuellement invalide   ·   "
+                      "anneau jaune : sommet qui change de couleur   ·   arête rouge : conflit "
+                      "(f = nombre d'arêtes rouges)")
         if rp.domains is not None:
             legend += "   ·   petits points : couleurs encore possibles (forward checking)"
         keys = ("Raccourcis : Espace = lecture / pause   ·   flèches gauche / droite = pas "
@@ -381,7 +422,8 @@ class App:
             banner = pygame.Rect(GRAPH_RECT.x + 12, GRAPH_RECT.y + 34, GRAPH_RECT.width - 24, 26)
             pygame.draw.rect(self.screen, (90, 30, 30), banner, border_radius=5)
             draw_text(self.screen, "Limite de visualisation atteinte : l'algorithme a été "
-                      "arrêté après %s affectations (résultat non prouvé)." % fmt(MAX_NODES),
+                      "arrêté après %s %s (résultat non prouvé)."
+                      % (fmt(MAX_NODES), ALGORITHMS[self.algo].limit_unit),
                       self.font, THEME["warn"], banner.center, anchor="center")
 
     def _draw_game_graph(self):
@@ -416,9 +458,9 @@ class App:
     def _draw_progress(self):
         rp = self.replay
         pygame.draw.rect(self.screen, THEME["button"], PROGRESS_RECT, border_radius=4)
-        if len(rp):
+        if rp.n_steps:
             done = PROGRESS_RECT.copy()
-            done.width = int(PROGRESS_RECT.width * rp.i / len(rp))
+            done.width = int(PROGRESS_RECT.width * rp.pos / rp.n_steps)
             pygame.draw.rect(self.screen, THEME["button_active"], done, border_radius=4)
 
     def _lines(self, x, y, rows, w):
@@ -427,7 +469,7 @@ class App:
             draw_text(self.screen, label, self.font, THEME["text_dim"], (x, y))
             draw_text(self.screen, value, self.font, color[0] if color else THEME["text"],
                       (x + w, y), anchor="topright")
-            y += 21
+            y += 20
         return y
 
     def _draw_replay_panel(self):
@@ -437,37 +479,50 @@ class App:
         draw_text(self.screen, "ÉTAT DU REJEU", self.small, THEME["text_dim"], (x, y + 4))
         pygame.draw.line(self.screen, THEME["border"], (x, y + 19), (x + w, y + 19))
         y += 26
-        if r.success:
-            status = ("coloration valide", THEME["ok"])
-        elif r.timed_out:
-            status = ("limite atteinte (non prouvé)", THEME["warn"])
-        else:
-            status = ("échec prouvé : pas de %d-coloration" % r.k, THEME["warn"])
+        status = self.final_status()
         n_conf = len(rp.conflict_edges(self.graph))
+        if spec.metrics:            # recherche locale : valeurs lues dans les événements
+            specific = []
+            for label, key, pattern in spec.metrics:
+                value = self.series_for(key)[rp.i]
+                specific.append((label, "—" if value is None else pattern % value))
+        else:
+            specific = [("Profondeur", str(rp.depth) if spec.has_depth else "—"),
+                        ("Nœuds (affectations)", fmt(rp.nodes)),
+                        ("Retours arrière", fmt(rp.backtracks))]
         y = self._lines(x, y, [
             ("Algorithme", r.algorithm),
             ("k", str(self.k) if spec.uses_k else "auto (%d couleurs)" % r.colors_used),
-            ("Étape", "%s / %s" % (fmt(rp.i), fmt(len(rp)))),
-            ("Profondeur", str(rp.depth) if spec.has_depth else "—"),
-            ("Nœuds (affectations)", fmt(rp.nodes)),
-            ("Retours arrière", fmt(rp.backtracks)),
+            ("Étape", "%s / %s" % (fmt(rp.pos), fmt(rp.n_steps))),
+            *specific,
             ("Couleurs utilisées", str(rp.colors_used())),
             ("Conflits", str(n_conf), THEME["conflict"] if n_conf else THEME["text"]),
             ("Résultat final", *status),
         ], w)
-        y += 8
+        if spec.curves:
+            y += 6
+            colors = [THEME["conflict"], THEME["title"]]
+            curves = [(self.logical_series_for(key), colors[i % len(colors)], label)
+                      for i, (key, label) in enumerate(spec.curves)]
+            draw_curves(self.screen, pygame.Rect(x, y, w, 58), curves, rp.n_steps, rp.pos,
+                        self.small)
+            y += 58 + 20
+        y += 6
         draw_text(self.screen, "Dernier événement :", self.font, THEME["text_dim"], (x, y))
-        y += 22
-        for line in wrap_text(describe(rp.last_step), self.font, w):
+        y += 20
+        for line in wrap_text(describe(rp.current_event, complete=spec.complete), self.font, w):
             draw_text(self.screen, line, self.font, THEME["title"], (x, y))
-            y += 21
+            y += 20
         if r.timed_out:
-            y += 8
-            msg = ("Limite de visualisation : %s affectations au maximum. L'algorithme a été "
-                   "interrompu ; son échec n'est pas prouvé." % fmt(MAX_NODES))
-            for line in wrap_text(msg, self.small, w):
-                draw_text(self.screen, line, self.small, THEME["warn"], (x, y))
-                y += 18
+            y += 6
+            msg = ("Limite de visualisation : %s %s au maximum. L'algorithme a été "
+                   "interrompu ; son échec n'est pas prouvé." % (fmt(MAX_NODES), spec.limit_unit))
+            lines = wrap_text(msg, self.small, w)
+            # déjà annoncé par le bandeau rouge du graphe : on ne l'écrit ici que s'il tient
+            if y + 18 * len(lines) <= PANEL_RECT.bottom - 6:
+                for line in lines:
+                    draw_text(self.screen, line, self.small, THEME["warn"], (x, y))
+                    y += 18
 
     def _draw_game_panel(self):
         x, w = PANEL_RECT.x + 14, PANEL_RECT.width - 28
@@ -506,8 +561,9 @@ class App:
             y += 22
         y += 6
         notes = ("Welsh–Powell choisit lui-même son nombre de couleurs : il n'est « valide » "
-                 "ici que s'il en utilise au plus k. Le backtracking utilise les options "
-                 "choisies plus haut.")
+                 "ici que s'il en utilise au plus k. Les autres algorithmes utilisent les "
+                 "options choisies plus haut ; la recherche locale est incomplète : un "
+                 "« non » de sa part ne prouve rien.")
         for line in wrap_text(notes, self.small, w):
             draw_text(self.screen, line, self.small, THEME["text_dim"], (x, y))
             y += 18

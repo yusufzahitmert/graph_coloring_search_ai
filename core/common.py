@@ -55,8 +55,13 @@ class Result:
     extra: dict = field(default_factory=dict)   # infos spécifiques à un algorithme
 
     def summary(self):
-        status = "OK" if self.success else ("LIMITE" if self.timed_out else "ÉCHEC")
-        return ("%-28s k=%-3s %-6s couleurs=%-3d conflits=%-4d nœuds=%-9d retours=%-9d %.3fs"
+        if self.success:
+            status = "OK"
+        elif self.extra.get("incomplete"):
+            status = "NON TROUVÉ"     # recherche locale : un échec ne prouve rien
+        else:
+            status = "LIMITE" if self.timed_out else "ÉCHEC"
+        return ("%-28s k=%-3s %-10s couleurs=%-3d conflits=%-4d nœuds=%-9d retours=%-9d %.3fs"
                 % (self.algorithm, self.k, status, self.colors_used, self.conflicts,
                    self.nodes, self.backtracks, self.time_s))
 

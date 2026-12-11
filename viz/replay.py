@@ -11,6 +11,13 @@ Principe :
   - forward() applique l'événement i et mémorise de quoi l'annuler ;
   - backward() annule le dernier événement appliqué (événement « inverse »).
 
+Étapes « logiques » : l'interface n'avance pas forcément événement par
+événement. En recherche locale, un 'restart' est suivi de la pose de la
+nouvelle coloration, sommet par sommet (une série de 'move') ; ces événements
+forment UNE seule étape logique (voir group_steps). Les méthodes pos, n_steps,
+step_forward(), step_backward() et goto() travaillent sur ces étapes ; i,
+forward(), backward() et seek() restent au niveau des événements.
+
 Subtilité du forward checking : le backtracking émet un événement 'domain'
 quand il RETIRE une couleur d'un domaine, mais n'émet rien quand il la
 REMET lors du retour arrière. On reconstitue donc cette restauration :
@@ -18,6 +25,8 @@ chaque 'assign' ouvre un « cadre » sur une pile, les 'domain' qui suivent y
 sont notés, et le 'unassign' correspondant (ordre LIFO de la DFS) ferme le
 cadre en remettant ces couleurs dans les domaines.
 """
+from bisect import bisect_right
+
 from core import colors_used, conflict_edges
 
 
@@ -27,6 +36,8 @@ class Replay:
         self.k = k
         self.steps = list(steps)
         self.track_domains = track_domains
+        self._series = {}                   # cache de info_series, par clé
+        self.bounds = group_steps(self.steps)   # frontières des étapes logiques
         self.reset()
 
     # ------------------------------------------------------------ navigation
@@ -83,7 +94,56 @@ class Replay:
         while self.i > j:
             self.backward()
 
+    # ------------------------------------------------------------ étapes logiques
+
+    @property
+    def n_steps(self):
+        """Nombre d'étapes logiques."""
+        return len(self.bounds) - 1
+
+    @property
+    def pos(self):
+        """Étape logique courante : la dernière frontière atteinte (0..n_steps)."""
+        return bisect_right(self.bounds, self.i) - 1
+
+    @property
+    def current_event(self):
+        """Événement qui résume l'étape logique courante : le PREMIER de l'étape
+        (le 'restart' pour une reprise, l'événement lui-même sinon). None à l'étape 0."""
+        p = self.pos
+        return self.steps[self.bounds[p - 1]] if p > 0 else None
+
+    def goto(self, p):
+        """Aller à l'étape logique p (bornée à 0..n_steps)."""
+        self.seek(self.bounds[max(0, min(p, self.n_steps))])
+
+    def step_forward(self):
+        if self.pos >= self.n_steps:
+            return False
+        self.goto(self.pos + 1)
+        return True
+
+    def step_backward(self):
+        p = self.pos
+        if self.i > self.bounds[p]:          # au milieu d'une étape : revenir à son début
+            self.seek(self.bounds[p])
+            return True
+        if p == 0:
+            return False
+        self.goto(p - 1)
+        return True
+
     # ------------------------------------------------------------ informations dérivées
+
+    def series(self, key):
+        """Valeur de info[key] à chaque étape (voir info_series), calculée une seule fois."""
+        if key not in self._series:
+            self._series[key] = info_series(self.steps, key)
+        return self._series[key]
+
+    def info_at(self, key):
+        """Dernière valeur de info[key] connue à l'étape courante (None si aucune)."""
+        return self.series(key)[self.i]
 
     @property
     def depth(self):
@@ -161,9 +221,86 @@ class Replay:
             self.coloring[v] = rec
 
 
+def group_steps(steps):
+    """Frontières des étapes logiques : liste croissante d'indices d'événements,
+    de 0 à len(steps) ; l'étape logique j regroupe steps[bounds[j]:bounds[j+1]].
+
+    Chaque événement est une étape, SAUF un 'restart' (recherche locale) suivi des
+    'move' qui posent la nouvelle coloration : le module core les marque avec
+    info['paint'] = True, et ils forment avec le 'restart' une seule étape. Un 'move'
+    sans cette marque est un vrai mouvement de l'algorithme, donc sa propre étape."""
+    bounds = [0]
+    i, n = 0, len(steps)
+    while i < n:
+        j = i + 1
+        if steps[i].kind == "restart":
+            while j < n and steps[j].kind == "move" and steps[j].info.get("paint"):
+                j += 1
+        bounds.append(j)
+        i = j
+    return bounds
+
+
+def colored_series(n, steps):
+    """Nombre de sommets colorés après chaque préfixe d'événements (longueur len + 1)."""
+    coloring = [None] * n
+    count, out = 0, [0]
+    for s in steps:
+        if s.kind in ("assign", "unassign", "move"):
+            new = None if s.kind == "unassign" else s.color
+            count += (new is not None) - (coloring[s.vertex] is not None)
+            coloring[s.vertex] = new
+        out.append(count)
+    return out
+
+
+def info_series(steps, key):
+    """Liste de longueur len(steps) + 1 : l'élément i est la dernière valeur de
+    info[key] parmi steps[:i] (None tant qu'aucun événement ne l'a fournie).
+    Sert pour f (conflits), T (température) et le numéro de reprise de la
+    recherche locale : on lit la valeur de l'étape i, en avançant comme en reculant.
+    'done' est ignoré : son f est celui de la MEILLEURE coloration rencontrée, alors que
+    l'écran montre l'état courant (les deux diffèrent si la recherche a échoué)."""
+    out, value = [None], None
+    for s in steps:
+        if s.kind != "done" and key in s.info:
+            value = s.info[key]
+        out.append(value)
+    return out
+
+
+def conflict_series(graph, steps):
+    """Liste de longueur len(steps) + 1 : l'élément i est f = num_conflicts(graph, c_i),
+    où c_i est la coloration du rejeu après i événements. Calculée de façon
+    incrémentale (seuls les voisins du sommet modifié comptent) : O(événements × degré).
+    Contrairement au f de Step.info, elle suit exactement ce que montre l'écran, y
+    compris pendant une reprise, où la nouvelle coloration est posée sommet par sommet."""
+    coloring = [None] * graph.n
+    f, out = 0, [0]
+    for s in steps:
+        if s.kind in ("assign", "unassign", "move"):      # mêmes types que Replay._apply
+            v = s.vertex
+            old, new = coloring[v], (None if s.kind == "unassign" else s.color)
+            if old != new:
+                for u in graph.adj[v]:
+                    cu = coloring[u]
+                    if cu is not None:
+                        f += (cu == new) - (cu == old)
+                coloring[v] = new
+        out.append(f)
+    return out
+
+
 # ------------------------------------------------------------------ texte
 
-def describe(step, limit_hit=False):
+def _local_info(info):
+    # f n'est pas repris ici : pendant une reprise, le f de l'événement est celui de la
+    # coloration finale, pas celui de l'écran ; le panneau affiche le f exact.
+    return " (T = %.3f)" % info["T"] if "T" in info else ""
+
+
+def describe(step, limit_hit=False, complete=True):
+    """complete=False (recherche locale) : un échec n'est pas une preuve."""
     """Explication en français d'un événement (couleurs affichées de 1 à k)."""
     if step is None:
         return "État initial : aucun sommet n'est coloré."
@@ -182,11 +319,23 @@ def describe(step, limit_hit=False):
         return ("Domaine vide : le sommet %d n'a plus aucune couleur possible "
                 ": échec, retour arrière." % v)
     if step.kind == "move":
-        return "Déplacement : le sommet %d passe à la couleur %d." % (v, shown)
+        return "Déplacement : le sommet %d passe à la couleur %d%s." % (
+            v, shown, _local_info(step.info))
+    if step.kind == "restart":
+        f = step.info.get("f")
+        cost = "" if f is None else " (f = %d conflits une fois posée)" % f
+        if not step.info.get("restart"):
+            return ("Départ : coloration aléatoire complète%s ; les sommets reçoivent "
+                    "leur couleur initiale." % cost)
+        return ("Reprise aléatoire n° %d : bloqué dans un minimum local, on repart d'une "
+                "nouvelle coloration aléatoire%s." % (step.info["restart"], cost))
     if step.kind == "done":
         if step.info.get("timed_out") or limit_hit:
             return "Arrêt : limite atteinte avant la fin (échec non prouvé)."
         if step.info.get("success"):
             return "Terminé : coloration valide trouvée."
+        if not complete:
+            return ("Terminé : aucune coloration valide trouvée. Recherche locale "
+                    "incomplète : cet échec ne prouve rien.")
         return "Terminé : aucune coloration possible avec ces k couleurs (échec prouvé)."
     return "Événement « %s »." % step.kind

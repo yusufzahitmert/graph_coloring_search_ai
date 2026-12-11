@@ -143,3 +143,34 @@ def vertex_at(pts, pos, n):
         if d <= best_d:
             best, best_d = v, d
     return best
+
+
+def draw_curves(surf, rect, curves, n_steps, upto, font):
+    """Petit graphique : chaque courbe est une liste de valeurs par étape (None = inconnue).
+    curves = [(valeurs, couleur, libellé)] ; l'axe x couvre tout le rejeu (0..n_steps),
+    on ne trace que jusqu'à l'étape courante `upto`. Chaque courbe a sa propre échelle
+    (de 0 à son maximum), indiquée dans la légende."""
+    pygame.draw.rect(surf, THEME["graph_bg"], rect, border_radius=4)
+    pygame.draw.rect(surf, THEME["border"], rect, 1, border_radius=4)
+    inner = rect.inflate(-8, -8)
+    x_text = rect.x + 4
+    for values, color, label in curves:
+        known = [v for v in values if v is not None]
+        top = max(known) if known else 0
+        top = top if top > 0 else 1
+        points = []
+        for px in range(inner.width + 1):
+            i = round(px * n_steps / inner.width) if inner.width else 0
+            if i > upto:
+                break
+            v = values[i]
+            if v is not None:
+                points.append((inner.x + px, inner.bottom - int(v / top * inner.height)))
+        if n_steps and values[upto] is not None:       # toujours finir sur l'étape courante
+            points.append((inner.x + int(upto * inner.width / n_steps),
+                           inner.bottom - int(values[upto] / top * inner.height)))
+        if len(points) >= 2:
+            pygame.draw.lines(surf, color, False, points, 2)
+        legend = "%s (max %s)" % (label, ("%g" % round(top, 3)))
+        r = draw_text(surf, legend, font, color, (x_text, rect.bottom + 3))
+        x_text = r.right + 14

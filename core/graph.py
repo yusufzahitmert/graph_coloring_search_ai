@@ -89,7 +89,19 @@ def random_planar(n, seed=None):
     import numpy as np
     from scipy.spatial import Delaunay
     rng = np.random.default_rng(seed)
-    pts = rng.random((n, 2))
+    # Échantillonnage avec distance minimale entre points : évite les sommets
+    # superposés à l'affichage (et les « régions » minuscules de la carte).
+    d_min = 0.5 / np.sqrt(n)
+    pts = []
+    for _ in range(200 * n):
+        if len(pts) == n:
+            break
+        p = rng.random(2)
+        if all((p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2 >= d_min ** 2 for q in pts):
+            pts.append(p)
+    while len(pts) < n:                      # sécurité (n'arrive pas en pratique)
+        pts.append(rng.random(2))
+    pts = np.array(pts)
     edges = set()
     for a, b, c in Delaunay(pts).simplices:
         for u, v in ((a, b), (b, c), (a, c)):

@@ -95,12 +95,29 @@ viz/app.py          application : réglages, rejeu, mode jeu
 
 Les réglages (type de graphe, n, degré moyen, graine, k, algorithme, ordre, forward checking) se
 changent avec les boutons du panneau de droite ; un clic sur la barre de progression permet de sauter
-à une étape. Le rejeu est limité à 20 000 affectations (`MAX_NODES` dans `viz/algorithms.py`) :
-si la limite est atteinte, l'écran l'indique et l'échec n'est pas prouvé.
+à une étape. Le rejeu est limité à 20 000 affectations, ou 20 000 itérations pour la recherche
+locale (`MAX_NODES` dans `viz/algorithms.py`) : si la limite est atteinte, l'écran l'indique et
+l'échec n'est pas prouvé.
+
+**Recherche locale** : deux algorithmes partent d'une coloration aléatoire complète (souvent
+invalide) et la modifient sommet par sommet pour faire baisser f = nombre d'arêtes en conflit.
+L'**escalade** (options : nombre de *reprises* aléatoires, *mouvements de côté* autorisés sur un
+plateau) prend à chaque pas le meilleur changement de couleur et repart d'une nouvelle coloration
+quand elle est bloquée dans un minimum local. Le **recuit simulé** (options : température initiale
+*T0*, coefficient de refroidissement *α*) accepte parfois un changement qui augmente f, avec la
+probabilité exp(−Δf / T), puis devient de plus en plus strict à mesure que T diminue. La viz utilise
+α = 0,9997 par défaut (contre 0,99995 dans `core`) pour que tout le refroidissement tienne dans les
+20 000 itérations. Le panneau affiche f, la température T ou le numéro de reprise, et une courbe de
+f (et de T pour le recuit) jusqu'à l'étape courante ; f y est recalculé à partir de la coloration
+affichée, il est donc toujours égal au nombre d'arêtes rouges. Ces méthodes sont **incomplètes** :
+elles n'explorent qu'une petite partie des colorations possibles, si bien qu'un échec ne prouve pas
+qu'aucune k-coloration n'existe (contrairement à un échec du backtracking sans limite atteinte). Le
+résultat s'affiche alors « non trouvé (pas une preuve) ».
 
 **Mode jeu** : clic gauche sur un sommet = couleur suivante (1..k), clic droit = effacer ; les
 conflits s'affichent en rouge. « Comparer » met votre coloration (valide ?, nombre de couleurs,
-conflits) en face de celles de Welsh–Powell et du backtracking.
+conflits) en face de celles de tous les algorithmes (Welsh–Powell, backtracking, escalade, recuit
+simulé), avec les options choisies dans le panneau.
 
 Test sans écran : `python -m pytest -q tests` (inclut `tests/test_viz_smoke.py`, qui dessine
 quelques images avec `SDL_VIDEODRIVER=dummy`), ou

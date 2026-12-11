@@ -138,3 +138,211 @@ def test_depth_matches_algorithm():
             assert rp.depth == rp.last_step.info["depth"] + 1
         elif rp.last_step.kind == "unassign":
             assert rp.depth == rp.last_step.info["depth"]
+
+
+# ------------------------------------------------------------------ recherche locale
+
+from core import hill_climbing, num_conflicts, simulated_annealing  # noqa: E402
+from viz.replay import conflict_series, info_series  # noqa: E402
+
+
+def test_info_series():
+    steps = [Step("restart", info={"f": 5, "restart": 0}), Step("move", 0, 1, {"f": 4, "T": 1.0}),
+             Step("move", 1, 0, {"f": 3, "T": 0.5}), Step("done", info={"f": 1})]
+    assert info_series(steps, "f") == [None, 5, 4, 3, 3]           # 'done' ignoré
+    assert info_series(steps, "T") == [None, None, 1.0, 0.5, 0.5]
+    assert info_series(steps, "restart") == [None, 0, 0, 0, 0]
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_simulated_annealing_replay(seed):
+    g = erdos_renyi_avg_degree(30, 3.5, seed=seed)
+    steps = []
+    r = simulated_annealing(g, 4, seed=seed, max_iters=5000, on_step=steps.append)
+    rp = Replay(g.n, 4, steps)
+    f = conflict_series(g, steps)
+    # 1 'restart' + n 'move' pour la coloration initiale ; ensuite, après chaque
+    # mouvement accepté, le f calculé sur l'écran est aussi celui annoncé par l'algorithme
+    rp.seek(1 + g.n)
+    while rp.forward():
+        assert f[rp.i] == num_conflicts(g, rp.coloring)
+        if rp.last_step.kind == "move":
+            assert f[rp.i] == rp.last_step.info["f"]
+    if r.success:
+        assert rp.coloring == r.coloring
+    rp.seek(0)
+    assert_initial(rp)
+    assert f[0] == 0
+
+
+@pytest.mark.parametrize("restarts,sideways", [(50, 0), (10, 50), (0, 200)])
+def test_hill_climbing_replay(restarts, sideways):
+    g = erdos_renyi_avg_degree(40, 4.0, seed=3)
+    steps = []
+    r = hill_climbing(g, 3, restarts=restarts, max_sideways=sideways, seed=1,
+                      max_iters=5000, on_step=steps.append)
+    rp = Replay(g.n, 3, steps)
+    f = conflict_series(g, steps)
+    # f calculé = conflits de l'écran à CHAQUE étape, y compris pendant les reprises
+    # (où le f de l'événement est celui de la nouvelle coloration complète)
+    while rp.forward():
+        assert f[rp.i] == num_conflicts(g, rp.coloring)
+    if r.success:
+        assert rp.coloring == r.coloring
+    assert rp.info_at("restart") == r.extra["restarts_used"]
+    # et au moins une reprise a bien eu lieu quand elles sont autorisées
+    if restarts:
+        assert r.extra["restarts_used"] > 0
+    rp.seek(0)
+    assert_initial(rp)
+
+
+def test_local_search_descriptions():
+    assert describe(Step("restart", info={"f": 7, "restart": 0})).startswith("Départ")
+    text = describe(Step("restart", info={"f": 7, "restart": 3}))
+    assert "Reprise aléatoire n° 3" in text and "f = 7" in text
+    assert describe(Step("move", 2, 0, {"f": 4, "T": 0.5})) == \
+        "Déplacement : le sommet 2 passe à la couleur 1 (T = 0.500)."
+    assert describe(Step("move", 2, 0, {"f": 4})) == \
+        "Déplacement : le sommet 2 passe à la couleur 1."
+    done = Step("done", info={"success": False, "timed_out": False})
+    assert "ne prouve rien" in describe(done, complete=False)
+    assert "échec prouvé" in describe(done, complete=True)
+
+
+@pytest.mark.parametrize("ordering,fc", [("mrv", True), ("natural", False)])
+def test_conflict_series_backtracking(ordering, fc):
+    """Le backtracking ne crée jamais de conflit ; assign/unassign sont bien suivis."""
+    g = erdos_renyi_avg_degree(30, 4.7, seed=2)
+    _, steps = run_bt(g, 3, ordering, fc, max_nodes=2000)
+    assert set(conflict_series(g, steps)) == {0}
+
+
+def test_conflict_series_by_hand():
+    g = cycle_graph(3)                       # triangle 0-1-2
+    steps = [Step("move", 0, 0), Step("move", 1, 0), Step("move", 2, 0),
+             Step("move", 1, 1), Step("unassign", 2, 0), Step("done")]
+    assert conflict_series(g, steps) == [0, 0, 1, 3, 1, 0, 0]
+
+
+# ------------------------------------------------------------------ étapes logiques
+
+from viz.replay import group_steps  # noqa: E402
+
+
+def test_group_steps_identity_without_restart():
+    g = erdos_renyi_avg_degree(25, 4.5, seed=1)
+    _, steps = run_bt(g, 3, "mrv", True, max_nodes=500)
+    assert group_steps(steps) == list(range(len(steps) + 1))
+
+
+def test_group_steps_by_hand():
+    paint = {"f": 2, "paint": True}
+    steps = [Step("restart", info={"f": 2, "restart": 0}),
+             Step("move", 0, 1, paint), Step("move", 1, 0, paint), Step("move", 2, 1, paint),
+             Step("move", 0, 2, {"f": 1}),                  # vrai mouvement
+             Step("restart", info={"f": 3, "restart": 1}),
+             Step("move", 1, 1, {"f": 3, "paint": True}),
+             Step("move", 0, 0, {"f": 3, "T": 0.4}),        # vrai mouvement (recuit)
+             Step("done", info={"f": 1})]
+    assert group_steps(steps) == [0, 4, 5, 7, 8, 9]
+
+
+def test_group_steps_sideways_move_right_after_restart():
+    """Cas que l'ancienne règle (même f, pas de T, sommets croissants) rattachait à tort
+    à la reprise : un vrai mouvement de côté (Δf = 0, même f que la nouvelle coloration),
+    sur un sommet de numéro plus grand que le dernier repeint. Grâce à 'paint', c'est
+    une étape à part."""
+    steps = [Step("restart", info={"f": 4, "restart": 2}),
+             Step("move", 1, 0, {"f": 4, "paint": True}),
+             Step("move", 3, 2, {"f": 4, "paint": True}),
+             Step("move", 7, 1, {"f": 4}),                  # de côté, sommet 7 > 3
+             Step("move", 8, 0, {"f": 4}),                  # encore de côté
+             Step("done", info={"f": 4})]
+    assert group_steps(steps) == [0, 3, 4, 5, 6]
+    rp = Replay(9, 3, steps)
+    rp.step_forward()
+    assert rp.current_event.kind == "restart" and rp.coloring[7] is None
+    rp.step_forward()
+    assert rp.current_event is steps[3] and rp.coloring[7] == 1
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_paint_moves_match_groups_in_real_runs(seed):
+    """Escalade avec mouvements de côté : les étapes de plusieurs événements sont
+    exactement « restart + moves peints », et aucun vrai mouvement n'y entre."""
+    g = erdos_renyi_avg_degree(40, 4.7, seed=seed)
+    steps = []
+    hill_climbing(g, 3, restarts=20, max_sideways=200, seed=seed, max_iters=3000,
+                  on_step=steps.append)
+    bounds = group_steps(steps)
+    for a, b in zip(bounds, bounds[1:]):
+        group = steps[a:b]
+        if group[0].kind == "restart":
+            assert all(s.kind == "move" and s.info.get("paint") for s in group[1:])
+        else:
+            assert len(group) == 1 and not group[0].info.get("paint")
+    assert sum(1 for s in steps if s.info.get("paint")) == sum(
+        b - a - 1 for a, b in zip(bounds, bounds[1:]))
+
+
+def _check_groups(g, steps, strictly_improving):
+    """Chaque reprise = 1 étape ; après elle, l'écran montre exactement la nouvelle
+    coloration (f annoncé) ; toutes les autres étapes sont des événements seuls.
+    strictly_improving : escalade sans mouvement de côté, où tout vrai mouvement fait
+    baisser f (le recuit, lui, accepte aussi Δf = 0)."""
+    rp = Replay(g.n, 3, steps)
+    while rp.step_forward():
+        ev = rp.current_event
+        if ev.kind == "restart":
+            assert None not in rp.coloring
+            assert num_conflicts(g, rp.coloring) == ev.info["f"]
+            nxt = steps[rp.i] if not rp.at_end else None
+            if nxt is not None and nxt.kind == "move" and strictly_improving:
+                assert nxt.info["f"] < ev.info["f"]       # vrai mouvement : f baisse
+        else:
+            assert rp.i - rp.bounds[rp.pos - 1] == 1
+    return rp
+
+
+@pytest.mark.parametrize("seed", range(4))
+@pytest.mark.parametrize("sideways", [0, 50])
+def test_hill_climbing_restarts_are_single_steps(seed, sideways):
+    g = erdos_renyi_avg_degree(40, 4.7, seed=seed)
+    steps = []
+    r = hill_climbing(g, 3, restarts=10, max_sideways=sideways, seed=seed,
+                      max_iters=3000, on_step=steps.append)
+    rp = _check_groups(g, steps, strictly_improving=(sideways == 0))
+    groups = [rp.bounds[j + 1] - rp.bounds[j] for j in range(rp.n_steps)]
+    assert sum(size > 1 for size in groups) == 1 + r.extra["restarts_used"]
+    if r.success:
+        assert rp.coloring == r.coloring
+    while rp.step_backward():
+        pass
+    assert_initial(rp)
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_simulated_annealing_initial_coloring_is_one_step(seed):
+    g = erdos_renyi_avg_degree(30, 4.0, seed=seed)
+    steps = []
+    simulated_annealing(g, 3, seed=seed, max_iters=2000, on_step=steps.append)
+    rp = _check_groups(g, steps, strictly_improving=False)
+    assert rp.bounds[1] == 1 + g.n                  # restart + n sommets peints
+    assert rp.n_steps == len(steps) - g.n
+
+
+def test_logical_navigation():
+    g = erdos_renyi_avg_degree(30, 4.0, seed=0)
+    steps = []
+    simulated_annealing(g, 3, seed=0, max_iters=500, on_step=steps.append)
+    rp = Replay(g.n, 3, steps)
+    rp.seek(5)                                       # au milieu de la coloration initiale
+    assert rp.pos == 0 and rp.current_event is None
+    assert rp.step_backward() and rp.i == 0          # retour au début de l'étape
+    assert not rp.step_backward()
+    assert rp.step_forward() and rp.pos == 1 and rp.i == 1 + g.n
+    rp.goto(10 ** 9)
+    assert rp.pos == rp.n_steps and rp.at_end and not rp.step_forward()
+    rp.goto(-3)
+    assert_initial(rp)
