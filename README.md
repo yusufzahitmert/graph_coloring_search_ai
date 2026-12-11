@@ -1,6 +1,18 @@
 Coloration de graphe : module central
 
-Prérequis : Python 3.10+, `pip install networkx scipy numpy pytest` (scipy sert uniquement à générer les graphes planaires).
+Prérequis : Python 3.12 recommandé (avec Python 3.14, le module `pygame.font` de pygame 2.6 ne fonctionne pas).
+scipy sert uniquement à générer les graphes planaires ; pygame uniquement à la visualisation.
+
+Installation :
+
+```
+python3.12 -m venv .venv                           # Windows : py -3.12 -m venv .venv
+.venv/bin/pip install -r requirements.txt          # macOS / Linux
+.venv\Scripts\pip install -r requirements.txt      # Windows
+```
+
+Ensuite, utiliser `.venv/bin/python` (Windows : `.venv\Scripts\python`), ou activer le venv
+(`source .venv/bin/activate`, Windows : `.venv\Scripts\activate`) puis `python`.
 
 ```
 core/graph.py          Classe Graph + générateurs (Erdős–Rényi, « carte » planaire, K_n, C_n, Petersen)
@@ -8,6 +20,7 @@ core/common.py         INTERFACE COMMUNE : Result, Step, conflits/is_valid, run_
 core/welsh_powell.py   Algorithme glouton de référence (k_WP = borne supérieure)
 core/backtracking.py   DFS avec retour arrière (CSP) : ordre des sommets, MRV, forward checking, brisure de symétrie
 demo.py                Compare tous les algorithmes sur un même graphe
+viz/                   Visualisation Pygame pas à pas + mode jeu (`python -m viz`, voir plus bas)
 tests/test_core.py     88 tests (valeurs de χ connues + comparaison avec la force brute)
 ```
 
@@ -55,14 +68,10 @@ une seule fois, ses événements (`on_step`) sont enregistrés, puis rejoués en
 Elle montre le sommet traité, les retours arrière (le sommet clignote), les domaines restants du
 forward checking (petits points) et les domaines vides (cadre rouge).
 
-Installation (Python 3.10 à 3.13 ; avec Python 3.14, le module `pygame.font` de pygame 2.6 ne fonctionne pas) :
+Installation : voir « Prérequis » en haut (`requirements.txt`).
 
-```
-python3.12 -m venv .venv
-.venv/bin/pip install pygame networkx scipy numpy pytest
-```
-
-Lancement depuis la racine du dépôt : `.venv/bin/python -m viz` (ou `python -m viz` dans le venv activé).
+Lancement depuis la racine du dépôt : `.venv/bin/python -m viz` (Windows : `.venv\Scripts\python -m viz`),
+ou `python -m viz` dans le venv activé.
 
 ```
 viz/replay.py       rejeu des Step (avancer / reculer), indépendant de Pygame — testé par tests/test_replay.py

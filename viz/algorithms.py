@@ -36,6 +36,9 @@ class AlgoSpec:
     option_labels: dict = field(default_factory=dict)  # nom -> libellé affiché
     tracks_domains: callable = lambda options: False   # afficher les domaines (forward checking) ?
     has_depth: bool = False                 # la notion de profondeur a-t-elle un sens ?
+    complete: bool = False                  # recherche complète : un échec sans limite PROUVE
+                                            # qu'aucune k-coloration n'existe (faux pour la
+                                            # recherche locale, qui peut échouer sans preuve)
 
     def default_options(self):
         return {name: values[0] for name, values in self.options.items()}
@@ -60,7 +63,7 @@ ALGORITHMS = {
                  "forward_checking": [True, False]},
         option_labels={"ordering": "Ordre", "forward_checking": "Forward checking"},
         tracks_domains=lambda options: options["forward_checking"],
-        has_depth=True),
+        has_depth=True, complete=True),
 }
 
 

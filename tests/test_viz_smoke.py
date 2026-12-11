@@ -119,3 +119,15 @@ def test_game_mode(app):
         for rect in rects:
             click(app, rect.center)
             frames(app, 1)
+
+
+def test_comparison_reports_proven_impossibility(app):
+    app.kind, app.k = "petersen", 2          # χ(Petersen) = 3 : aucune 2-coloration
+    app.new_graph()
+    app.set_mode("jeu")
+    app.compare()
+    rows = {name: (status, used, conflicts) for name, status, used, conflicts in app.comparison}
+    assert rows["Backtracking"] == ("impossible (prouvé)", "—", "—")
+    assert rows["Welsh–Powell"] == ("non", "3", "0")   # 3 couleurs > k = 2, mais sans conflit
+    assert rows["Vous"] == ("non", "0", "0")
+    frames(app)

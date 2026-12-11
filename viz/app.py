@@ -157,14 +157,24 @@ class App:
 
     def compare(self):
         """Compare la coloration du joueur avec chaque algorithme enregistré (même k)."""
-        rows = [("Vous", is_valid(self.graph, self.user_coloring, self.k),
-                 colors_used(self.user_coloring),
-                 len(conflict_edges(self.graph, self.user_coloring)), False)]
+        user_valid = is_valid(self.graph, self.user_coloring, self.k)
+        rows = [("Vous", "oui" if user_valid else "non", str(colors_used(self.user_coloring)),
+                 str(len(conflict_edges(self.graph, self.user_coloring))))]
         for key, spec in ALGORITHMS.items():
             r, _ = record(key, self.graph, self.k, self.options[key], seed=self.seed,
                           max_nodes=MAX_NODES)
-            valid = r.success and (not spec.uses_k or r.colors_used <= self.k)
-            rows.append((spec.label, valid, r.colors_used, r.conflicts, r.timed_out))
+            used, conflicts = str(r.colors_used), str(r.conflicts)
+            if r.success and r.colors_used <= self.k:     # Welsh–Powell : valide seulement si ≤ k
+                status = "oui"
+            elif r.timed_out:
+                status = "limite"
+            elif spec.complete and spec.uses_k:
+                # recherche complète terminée sans solution : aucune k-coloration n'existe
+                # (la coloration est vide : couleurs et conflits n'ont pas de sens)
+                status, used, conflicts = "impossible (prouvé)", "—", "—"
+            else:
+                status = "non"
+            rows.append((spec.label, status, used, conflicts))
         self.comparison = rows
 
     def clear_user(self):
@@ -481,15 +491,16 @@ class App:
         y += 14
         draw_text(self.screen, "COMPARAISON", self.small, THEME["text_dim"], (x, y))
         y += 22
-        cols = [x, x + 128, x + 205, x + 290]
+        cols = [x, x + 106, x + 254, x + 314]
         for i, title in enumerate(["", "Valide", "Couleurs", "Conflits"]):
             draw_text(self.screen, title, self.small, THEME["text_dim"], (cols[i], y))
         y += 20
-        for name, ok, used, conflicts, limited in self.comparison:
-            valid_text = "oui" if ok else ("limite" if limited else "non")
-            values = [name, valid_text, str(used), str(conflicts)]
-            colors = [THEME["text"], THEME["ok"] if ok else THEME["warn"], THEME["text"],
-                      THEME["conflict"] if conflicts else THEME["text"]]
+        status_colors = {"oui": THEME["ok"], "impossible (prouvé)": THEME["title"]}
+        for name, status, used, conflicts in self.comparison:
+            values = [name, status, used, conflicts]
+            has_conflicts = conflicts not in ("0", "—")
+            colors = [THEME["text"], status_colors.get(status, THEME["warn"]), THEME["text"],
+                      THEME["conflict"] if has_conflicts else THEME["text"]]
             for i in range(4):
                 draw_text(self.screen, values[i], self.font, colors[i], (cols[i], y))
             y += 22
