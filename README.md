@@ -47,3 +47,52 @@ def hill_climbing(graph, k, ..., seed=None, max_iters=..., on_step=None) -> Resu
 
 `minimize_colors(graph, ...)` part de k_WP puis essaie k_WP−1, k_WP−2, ... ; si le dernier échec n'est pas dû
 à une limite, χ(G) est **prouvé**.
+
+## Visualisation
+
+Application Pygame qui **rejoue pas à pas** l'exécution d'un algorithme : l'algorithme est lancé
+une seule fois, ses événements (`on_step`) sont enregistrés, puis rejoués en avant **et en arrière**.
+Elle montre le sommet traité, les retours arrière (le sommet clignote), les domaines restants du
+forward checking (petits points) et les domaines vides (cadre rouge).
+
+Installation (Python 3.10 à 3.13 ; avec Python 3.14, le module `pygame.font` de pygame 2.6 ne fonctionne pas) :
+
+```
+python3.12 -m venv .venv
+.venv/bin/pip install pygame networkx scipy numpy pytest
+```
+
+Lancement depuis la racine du dépôt : `.venv/bin/python -m viz` (ou `python -m viz` dans le venv activé).
+
+```
+viz/replay.py       rejeu des Step (avancer / reculer), indépendant de Pygame — testé par tests/test_replay.py
+viz/algorithms.py   registre des algorithmes (ALGORITHMS) : y ajouter la recherche locale
+viz/graphs.py       génération des graphes et positions des sommets
+viz/drawing.py      dessin (graphe, texte, palette)      viz/widgets.py   boutons
+viz/app.py          application : réglages, rejeu, mode jeu
+```
+
+| touche | action |
+|---|---|
+| Espace | lecture / pause |
+| → / ← | un pas en avant / en arrière |
+| + / − | vitesse (événements par seconde) |
+| R | retour au début |
+| Fin (ou F) | aller à la fin |
+| G | nouveau graphe (graine suivante) |
+| J | basculer rejeu / mode jeu |
+| C | comparer (mode jeu) |
+| Échap | quitter |
+
+Les réglages (type de graphe, n, degré moyen, graine, k, algorithme, ordre, forward checking) se
+changent avec les boutons du panneau de droite ; un clic sur la barre de progression permet de sauter
+à une étape. Le rejeu est limité à 20 000 affectations (`MAX_NODES` dans `viz/algorithms.py`) :
+si la limite est atteinte, l'écran l'indique et l'échec n'est pas prouvé.
+
+**Mode jeu** : clic gauche sur un sommet = couleur suivante (1..k), clic droit = effacer ; les
+conflits s'affichent en rouge. « Comparer » met votre coloration (valide ?, nombre de couleurs,
+conflits) en face de celles de Welsh–Powell et du backtracking.
+
+Test sans écran : `python -m pytest -q tests` (inclut `tests/test_viz_smoke.py`, qui dessine
+quelques images avec `SDL_VIDEODRIVER=dummy`), ou
+`SDL_VIDEODRIVER=dummy python -m viz --frames 30 --screenshot capture.png`.
